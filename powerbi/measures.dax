@@ -1,0 +1,218 @@
+// =============================================================================
+// measures.dax
+// Version-controlled measure library for the hotel revenue semantic model.
+// Author: Ernesto Wendling
+//
+// Usage: paste into Power BI Desktop > DAX query view and run. The EVALUATE at
+// the bottom is a smoke test. "Update model with changes" writes the measures
+// to the home table '_Measures'.
+//
+// Conventions
+//   * Room measures only read audits with audit_status = "POSTED".
+//   * F&B measures only read POS batches with batch_closed = TRUE.
+//     Both mirror sql/01_star_schema_ddl.sql (vw_daily_property_kpis), so the
+//     report and the SQL gate always reconcile.
+//   * Ratios use DIVIDE, never "/", so empty contexts return BLANK.
+//   * Inventory measures (Available Rooms, Out of Order Rooms) ignore the
+//     market segment filter: capacity belongs to the property, not the segment.
+//   * dim_date is marked as the date table on dim_date[date_key].
+// =============================================================================
+
+DEFINE
+
+    // -------------------------------------------------------------------------
+    // Rooms: base measures
+    // -------------------------------------------------------------------------
+    MEASURE '_Measures'[Total Room Revenue CHF] =
+        CALCULATE (
+            SUM ( fact_night_audit_rooms[room_revenue_chf] ),
+            fact_night_audit_rooms[audit_status] = "POSTED"
+        )
+
+    MEASURE '_Measures'[Paid Room Revenue CHF] =
+        CALCULATE (
+            [Total Room Revenue CHF],
+            dim_market_segment[is_paid_segment] = TRUE ()
+        )
+
+    MEASURE '_Measures'[Rooms Sold] =
+        CALCULATE (
+            SUM ( fact_night_audit_rooms[rooms_sold] ),
+            fact_night_audit_rooms[audit_status] = "POSTED"
+        )
+
+    MEASURE '_Measures'[Paid Rooms Sold] =
+        CALCULATE (
+            [Rooms Sold],
+            dim_market_segment[is_paid_segment] = TRUE ()
+        )
+
+    // ooo_rooms is repeated on every segment row of a hotel night, so it is
+    // collapsed to one value per date x hotel before being summed.
+    MEASURE '_Measures'[Out of Order Rooms] =
+        CALCULATE (
+            SUMX (
+                SUMMARIZE (
+                    fact_night_audit_rooms,
+                    fact_night_audit_rooms[date_key],
+                    fact_night_audit_rooms[hotel_id]
+                ),
+                CALCULATE ( MAX ( fact_night_audit_rooms[ooo_rooms] ) )
+            ),
+            fact_night_audit_rooms[audit_status] = "POSTED",
+            REMOVEFILTERS ( dim_market_segment )
+        )
+
+    // Room inventory x posted nights, less out-of-order rooms. Counting posted
+    // nights (not calendar days) keeps future and unposted dates out of the
+    // denominator.
+    MEASURE '_Measures'[Available Rooms] =
+        CALCULATE (
+            SUMX (
+                dim_hotel,
+                dim_hotel[total_rooms]
+                    * CALCULATE ( DISTINCTCOUNT ( fact_night_audit_rooms[date_key] ) )
+            ),
+            fact_night_audit_rooms[audit_status] = "POSTED",
+            REMOVEFILTERS ( dim_market_segment )
+        ) - [Out of Order Rooms]
+
+    // -------------------------------------------------------------------------
+    // Rooms: KPIs
+    // -------------------------------------------------------------------------
+    MEASURE '_Measures'[Occupancy %] =
+        DIVIDE ( [Rooms Sold], [Available Rooms] )
+
+    MEASURE '_Measures'[ADR CHF] =
+        DIVIDE ( [Paid Room Revenue CHF], [Paid Rooms Sold] )
+
+    MEASURE '_Measures'[RevPAR CHF] =
+        DIVIDE ( [Total Room Revenue CHF], [Available Rooms] )
+
+    // -------------------------------------------------------------------------
+    // Food & Beverage and total property
+    // -------------------------------------------------------------------------
+    MEASURE '_Measures'[Total F&B Revenue CHF] =
+        CALCULATE (
+            SUM ( fact_pos_fb[fb_revenue_chf] ),
+            fact_pos_fb[batch_closed] = TRUE ()
+        )
+
+    MEASURE '_Measures'[Total Property Revenue CHF] =
+        [Total Room Revenue CHF] + [Total F&B Revenue CHF]
+
+    MEASURE '_Measures'[TRevPAR CHF] =
+        DIVIDE ( [Total Property Revenue CHF], [Available Rooms] )
+
+    MEASURE '_Measures'[F&B Covers] =
+        CALCULATE (
+            SUM ( fact_pos_fb[covers] ),
+            fact_pos_fb[batch_closed] = TRUE ()
+        )
+
+    // Covers per occupied room night. The POS feed carries no in-house guest
+    // flag, so outlets with strong local trade can exceed 1.00.
+    MEASURE '_Measures'[F&B Capture Rate] =
+        DIVIDE (
+            [F&B Covers],
+            CALCULATE ( [Rooms Sold], REMOVEFILTERS ( dim_market_segment ) )
+        )
+
+    MEASURE '_Measures'[F&B Spend per Cover CHF] =
+        DIVIDE ( [Total F&B Revenue CHF], [F&B Covers] )
+
+    // -------------------------------------------------------------------------
+    // Market segment mix
+    // ALLSELECTED keeps slicer selections, so shares add up to 100 % of what
+    // the user currently sees.
+    // -------------------------------------------------------------------------
+    MEASURE '_Measures'[Segment Revenue Share %] =
+        DIVIDE (
+            [Total Room Revenue CHF],
+            CALCULATE ( [Total Room Revenue CHF], ALLSELECTED ( dim_market_segment ) )
+        )
+
+    MEASURE '_Measures'[Segment Room Nights Share %] =
+        DIVIDE (
+            [Rooms Sold],
+            CALCULATE ( [Rooms Sold], ALLSELECTED ( dim_market_segment ) )
+        )
+
+    // -------------------------------------------------------------------------
+    // Time intelligence
+    // -------------------------------------------------------------------------
+    MEASURE '_Measures'[RevPAR PY CHF] =
+        CALCULATE ( [RevPAR CHF], SAMEPERIODLASTYEAR ( dim_date[date_key] ) )
+
+    MEASURE '_Measures'[RevPAR YoY %] =
+        DIVIDE ( [RevPAR CHF] - [RevPAR PY CHF], [RevPAR PY CHF] )
+
+    MEASURE '_Measures'[ADR PY CHF] =
+        CALCULATE ( [ADR CHF], SAMEPERIODLASTYEAR ( dim_date[date_key] ) )
+
+    MEASURE '_Measures'[ADR YoY %] =
+        DIVIDE ( [ADR CHF] - [ADR PY CHF], [ADR PY CHF] )
+
+    MEASURE '_Measures'[Occupancy PY %] =
+        CALCULATE ( [Occupancy %], SAMEPERIODLASTYEAR ( dim_date[date_key] ) )
+
+    // Percentage points, e.g. 1.8 = occupancy up 1.8 pp on last year.
+    MEASURE '_Measures'[Occupancy YoY pp] =
+        VAR OccupancyCurrent = [Occupancy %]
+        VAR OccupancyPrior = [Occupancy PY %]
+        RETURN
+            IF (
+                NOT ISBLANK ( OccupancyCurrent ) && NOT ISBLANK ( OccupancyPrior ),
+                ( OccupancyCurrent - OccupancyPrior ) * 100
+            )
+
+    MEASURE '_Measures'[Room Revenue YTD CHF] =
+        TOTALYTD ( [Total Room Revenue CHF], dim_date[date_key] )
+
+    // -------------------------------------------------------------------------
+    // Budget
+    // -------------------------------------------------------------------------
+    MEASURE '_Measures'[Budget Room Revenue CHF] =
+        SUM ( fact_budget_daily[budget_room_rev_chf] )
+
+    MEASURE '_Measures'[Budget RevPAR CHF] =
+        DIVIDE ( [Budget Room Revenue CHF], [Available Rooms] )
+
+    MEASURE '_Measures'[Room Revenue vs Budget CHF] =
+        [Total Room Revenue CHF] - [Budget Room Revenue CHF]
+
+    MEASURE '_Measures'[Room Revenue vs Budget %] =
+        DIVIDE ( [Room Revenue vs Budget CHF], [Budget Room Revenue CHF] )
+
+    MEASURE '_Measures'[RevPAR vs Budget %] =
+        DIVIDE ( [RevPAR CHF] - [Budget RevPAR CHF], [Budget RevPAR CHF] )
+
+    // -------------------------------------------------------------------------
+    // Data quality (shown on the report so users see what the gate withheld)
+    // -------------------------------------------------------------------------
+    MEASURE '_Measures'[DQ Exception Count] =
+        COUNTROWS ( dq_night_audit_exceptions ) + 0
+
+    MEASURE '_Measures'[Unclosed POS Batches] =
+        CALCULATE (
+            COUNTROWS ( fact_pos_fb ),
+            fact_pos_fb[batch_closed] = FALSE ()
+        ) + 0
+
+// -----------------------------------------------------------------------------
+// Smoke test: 2026 by property
+// -----------------------------------------------------------------------------
+EVALUATE
+SUMMARIZECOLUMNS (
+    dim_hotel[hotel_name],
+    dim_hotel[operating_model],
+    TREATAS ( { 2026 }, dim_date[year_num] ),
+    "Occupancy %", [Occupancy %],
+    "ADR CHF", [ADR CHF],
+    "RevPAR CHF", [RevPAR CHF],
+    "TRevPAR CHF", [TRevPAR CHF],
+    "RevPAR YoY %", [RevPAR YoY %],
+    "Room Revenue vs Budget %", [Room Revenue vs Budget %],
+    "DQ Exception Count", [DQ Exception Count]
+)
+ORDER BY dim_hotel[hotel_name]

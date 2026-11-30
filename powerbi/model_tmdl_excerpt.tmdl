@@ -1,0 +1,187 @@
+/// Hotel revenue semantic model (excerpt). Author: Ernesto Wendling.
+/// In a PBIP project these objects live in definition/model.tmdl,
+/// definition/cultures/de-CH.tmdl, definition/tables/*.tmdl and
+/// definition/relationships.tmdl. They are shown in one file for review.
+/// The full measure library is versioned in powerbi/measures.dax.
+model Model
+	culture: de-CH
+	defaultPowerBIDataSourceVersion: powerBI_V3
+	sourceQueryCulture: de-CH
+	discourageImplicitMeasures
+
+cultureInfo de-CH
+
+/// Calendar dimension. Marked as date table so SAMEPERIODLASTYEAR and TOTALYTD
+/// resolve on date_key. Covers full calendar years.
+table dim_date
+	dataCategory: Time
+
+	column date_key
+		dataType: dateTime
+		isKey
+		formatString: dd.MM.yyyy
+		summarizeBy: none
+		sourceColumn: date_key
+
+	column year_num
+		dataType: int64
+		formatString: 0
+		summarizeBy: none
+		sourceColumn: year_num
+
+	column month_num
+		dataType: int64
+		formatString: 0
+		summarizeBy: none
+		sourceColumn: month_num
+
+	column month_name
+		dataType: string
+		summarizeBy: none
+		sourceColumn: month_name
+		sortByColumn: month_num
+
+	column is_weekend
+		dataType: boolean
+		summarizeBy: none
+		sourceColumn: is_weekend
+
+/// One row per property. total_rooms drives Available Rooms.
+table dim_hotel
+
+	column hotel_id
+		dataType: string
+		isKey
+		summarizeBy: none
+		sourceColumn: hotel_id
+
+	column hotel_name
+		dataType: string
+		summarizeBy: none
+		sourceColumn: hotel_name
+
+	column operating_model
+		dataType: string
+		summarizeBy: none
+		sourceColumn: operating_model
+
+	column total_rooms
+		dataType: int64
+		isHidden
+		formatString: #,0
+		summarizeBy: none
+		sourceColumn: total_rooms
+
+/// Market segmentation. is_paid_segment scopes ADR to paid room nights.
+table dim_market_segment
+
+	column segment_code
+		dataType: string
+		isKey
+		summarizeBy: none
+		sourceColumn: segment_code
+
+	column segment_name
+		dataType: string
+		summarizeBy: none
+		sourceColumn: segment_name
+
+	column segment_group
+		dataType: string
+		summarizeBy: none
+		sourceColumn: segment_group
+
+	column is_paid_segment
+		dataType: boolean
+		summarizeBy: none
+		sourceColumn: is_paid_segment
+
+/// Home table for measures. Fact columns are hidden and never summarized
+/// implicitly, so every number on a report comes from a reviewed measure.
+table _Measures
+
+	measure 'Occupancy %' = DIVIDE ( [Rooms Sold], [Available Rooms] )
+		formatString: 0.0 %
+		displayFolder: Rooms KPIs
+
+	measure 'ADR CHF' = DIVIDE ( [Paid Room Revenue CHF], [Paid Rooms Sold] )
+		formatString: #,0.00
+		displayFolder: Rooms KPIs
+
+	measure 'RevPAR CHF' = DIVIDE ( [Total Room Revenue CHF], [Available Rooms] )
+		formatString: #,0.00
+		displayFolder: Rooms KPIs
+
+	measure 'TRevPAR CHF' = DIVIDE ( [Total Property Revenue CHF], [Available Rooms] )
+		formatString: #,0.00
+		displayFolder: Total Property
+
+	measure 'RevPAR YoY %' = DIVIDE ( [RevPAR CHF] - [RevPAR PY CHF], [RevPAR PY CHF] )
+		formatString: +0.0 %;-0.0 %;0.0 %
+		displayFolder: Time Intelligence
+
+/// Star schema relationships: every fact filters from its dimensions only,
+/// many-to-one, single direction. No bidirectional or fact-to-fact paths.
+relationship rooms_to_date
+	fromColumn: fact_night_audit_rooms.date_key
+	toColumn: dim_date.date_key
+	fromCardinality: many
+	toCardinality: one
+	crossFilteringBehavior: oneDirection
+
+relationship rooms_to_hotel
+	fromColumn: fact_night_audit_rooms.hotel_id
+	toColumn: dim_hotel.hotel_id
+	fromCardinality: many
+	toCardinality: one
+	crossFilteringBehavior: oneDirection
+
+/// Unmapped PMS codes surface as the blank segment member (see DQ_01).
+relationship rooms_to_segment
+	fromColumn: fact_night_audit_rooms.segment_code
+	toColumn: dim_market_segment.segment_code
+	fromCardinality: many
+	toCardinality: one
+	crossFilteringBehavior: oneDirection
+
+relationship pos_to_date
+	fromColumn: fact_pos_fb.date_key
+	toColumn: dim_date.date_key
+	fromCardinality: many
+	toCardinality: one
+	crossFilteringBehavior: oneDirection
+
+relationship pos_to_hotel
+	fromColumn: fact_pos_fb.hotel_id
+	toColumn: dim_hotel.hotel_id
+	fromCardinality: many
+	toCardinality: one
+	crossFilteringBehavior: oneDirection
+
+relationship budget_to_date
+	fromColumn: fact_budget_daily.date_key
+	toColumn: dim_date.date_key
+	fromCardinality: many
+	toCardinality: one
+	crossFilteringBehavior: oneDirection
+
+relationship budget_to_hotel
+	fromColumn: fact_budget_daily.hotel_id
+	toColumn: dim_hotel.hotel_id
+	fromCardinality: many
+	toCardinality: one
+	crossFilteringBehavior: oneDirection
+
+relationship dq_to_date
+	fromColumn: dq_night_audit_exceptions.date_key
+	toColumn: dim_date.date_key
+	fromCardinality: many
+	toCardinality: one
+	crossFilteringBehavior: oneDirection
+
+relationship dq_to_hotel
+	fromColumn: dq_night_audit_exceptions.hotel_id
+	toColumn: dim_hotel.hotel_id
+	fromCardinality: many
+	toCardinality: one
+	crossFilteringBehavior: oneDirection

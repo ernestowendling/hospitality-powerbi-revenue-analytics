@@ -1,0 +1,26 @@
+# Python
+__pycache__/
+*.py[cod]
+.pytest_cache/
+.venv/
+venv/
+*.egg-info/
+
+# Generated star schema extracts (rebuilt by src/generate_and_validate.py)
+data/star_schema/*.csv
+!data/star_schema/.gitkeep
+
+# Local DuckDB files
+*.duckdb
+*.duckdb.wal
+
+# Power BI local artefacts
+*.pbix
+.pbi/localSettings.json
+.pbi/cache.abf
+
+# Editors / OS
+.vscode/
+.idea/
+.DS_Store
+Thumbs.db
